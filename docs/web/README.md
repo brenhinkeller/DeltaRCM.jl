@@ -27,7 +27,7 @@ banner if it looks as if the browser lacks them). With `?run` after the address 
 
 ## Limits
 
-* A model of up to 40 000 cells (for example 100 by 400) is run: a step takes about 40 ms for the default domain (100 by 200 cells) in the browser, which is about 1.4 times as long as it takes natively, and a larger delta takes longer, and a mature one thousands of steps. For those, and for
+* A step takes about 40 ms for the default domain (100 by 200 cells) in the browser, which is about 1.4 times as long as it takes natively. A larger delta takes longer, but less than in proportion to its size (80 000 cells took about 2.8 times as long as the default, and 160 000 cells 3.3 times), and a mature delta takes thousands of steps: the page warns, and does not refuse, when its estimate of a run is more than a couple of minutes (or the domain is over a million cells, which a browser tab may not have the memory for). For long runs, and for
   anything that the page does not have (sea-level rise, subsidence, hooks, ensembles, output files), use DeltaRCM.jl itself.
 * The model is compiled without its output: NetCDF files, checkpoints and figures need packages and a file system that a browser does not have, and the part of the model that calls them is not run (the compiler is told that it may be there: see `allow` in `build.jl`).
 * The model of DeltaRCM.jl is a single thread, as is the page.

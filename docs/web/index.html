@@ -64,6 +64,7 @@ as every parcel draws from its own random stream derived from (seed, time step, 
     <option value="sandfrac">surface sand fraction</option>
   </select></label>
   <button id="saveFigure" disabled>Download the figure (SVG)</button> <button id="savePng" disabled>(PNG)</button></p>
+<p id="warning" role="status" hidden style="background:#fff3cd;border:1px solid #d4a017;color:#4a3800;padding:8px 12px;border-radius:4px"></p>
 <progress id="bar" value="0" max="1"></progress>
 <p id="status"></p>
 <canvas id="plot" width="860" height="620"></canvas>
@@ -214,7 +215,23 @@ $('savePng').addEventListener('click', () => $('plot').toBlob((blob) => save('de
 
 // ---- running
 
-const INTRO = 'The defaults are those of pyDeltaRCM (a step takes about 40 ms, so 1024 steps are under a minute): the delta is shown as the model goes. Stop pauses the model, and Run continues it (with more time steps, if it was done); Reset starts over, with other parameters if you like.';
+// ---- a warning when a run will be long: not a refusal. A step takes about 45 ms for the default domain (20 000 cells and 4000 parcels) here, and less than in proportion to the size of a larger one (measured: 80 000 cells
+// took about 2.8 times as long, and 160 000 cells 3.3 times, with the same parcels), and about in proportion to the parcels, so this is a rough estimate, for the speed of the machine that it was measured on
+function estimate() {
+  const [Length, Width, dx, Np_water, Np_sed] = ['Length', 'Width', 'dx', 'Np_water', 'Np_sed'].map((id) => Number($(id).value));
+  const steps = Math.floor(Number($('nsteps').value)) - (last?.step ?? 0);
+  const cells = Length / dx * (Width / dx);
+  if (!(cells > 0 && steps > 0 && Np_water + Np_sed > 0)) return '';
+  const seconds = 0.045 * (cells / 20000) ** 0.7 * (Np_water + Np_sed) / 4000 * steps;
+  const parts = [];
+  if (seconds > 120) parts.push(`At this size a step takes roughly ${Math.round(seconds / steps * 1000)} ms, so ${steps} time steps would take about ${seconds >= 5400 ? `${(seconds / 3600).toFixed(1)} hours` : `${Math.round(seconds / 60)} minutes`} (a rough estimate); Stop pauses the model, and Continue resumes it.`);
+  if (cells > 1e6) parts.push(`${Math.round(cells).toLocaleString('en-US')} cells is a lot of memory for a browser tab, which may fail.`);
+  return parts.join(' ');
+}
+function warn() { const text = estimate(); $('warning').textContent = text; $('warning').hidden = text === ''; }
+for (const id of ['Length', 'Width', 'dx', 'Np_water', 'Np_sed', 'nsteps']) $(id).addEventListener('input', warn);
+
+const INTRO = 'The defaults are those of pyDeltaRCM. Run starts the model, Stop pauses it, and Reset starts over, with other parameters if you like.';
 const CHUNK = 5;   // the time steps that are taken between looks at the stop button (a fifth of a second)
 const setStatus = (text) => { $('status').textContent = text; };
 function remaining(step, total, from, t0) {
@@ -242,6 +259,7 @@ async function library() {
       $('bar').value = step / nsteps;
       draw();
       buttons();
+      warn();
     },
   }, { keep: true });   // (one library for every call, which keeps the model between them)
   return julia;
@@ -259,7 +277,6 @@ async function run() {
     const [Length, Width, dx] = params;
     if (params.some((x) => !Number.isFinite(x))) { setStatus('Every parameter needs a number.'); return; }
     if (!(dx > 0 && Length >= 4 * dx && Width >= 4 * dx)) { setStatus('The domain has to be at least four cells long and wide.'); return; }
-    if (Length / dx * (Width / dx) > 40000) { setStatus(`That is ${Math.round(Length / dx * Width / dx)} cells: this page is for up to 40 000 (for example 100 by 400), as a step of a larger delta takes too long here. For one, use DeltaRCM.jl itself.`); return; }
   }
   running = true; stopRequested = false; buttons();
   const t0 = performance.now();
@@ -299,7 +316,7 @@ async function reset() {
   stopRequested = true;
   while (running) await new Promise((resolve) => setTimeout(resolve, 20));
   model = false; last = undefined; elapsed = 0; $('bar').value = 0;
-  draw(); setStatus(INTRO); buttons();
+  draw(); setStatus(INTRO); buttons(); warn();
 }
 $('run').addEventListener('click', run);
 $('stop').addEventListener('click', () => { stopRequested = true; });
@@ -312,6 +329,7 @@ $('seed').value = Math.floor(Math.random() * 1e9);
 
 // (`?run` after the address: runs the defaults, for a picture of the page with a result, and for tests; `?nsteps=50` and so on set the parameters)
 for (const [key, value] of new URLSearchParams(location.search)) if ($(key) && key !== 'run') $(key).value = value;
+warn();
 if (new URLSearchParams(location.search).has('run')) run();
 </script>
 </body>

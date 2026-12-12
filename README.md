@@ -12,7 +12,8 @@ The initial draft implementation of this package was heavily LLM-assisted (Claud
 and informed by both the original [DeltaRCM](https://github.com/csdms-contrib/DeltaRCM) (Matlab, GPL) 
 and [pyDeltaRCM](https://github.com/DeltaRCM/pyDeltaRCM) (Python, MIT) open-source implementations.
 We retain the GPL of the original DeltaRCM implementation as a result.
-Subsequent development, if any, is likely to be more human-driven.
+
+Try it [in your browser](https://brenhinkeller.github.io/DeltaRCM.jl/dev/wasm/index.html) without installing anything!
 
 ## Features
 
@@ -20,7 +21,7 @@ Subsequent development, if any, is likely to be more human-driven.
 - **Fast.** About 33 ms per time step on one thread for the default domain (100 x 200 grid, Apple M1 Max), with zero allocations per step. Ensembles and sweeps can run concurrently (`run_jobs(...; parallel = true)`).
 - **Reproducible.** Every parcel draws from its own random stream derived from `(seed, time step, parcel)`, so results depend only on `seed`.
 - **Pure Julia**, `Float64` or `Float32` (`DeltaModel{Float32}(...)`).
-- **In the browser.** [`docs/web`](docs/web) compiles the model to WebAssembly with [StaticRuntime.jl](https://github.com/brenhinkeller/StaticRuntime.jl), for a page that runs a delta and draws it as it goes.
+- **In the browser.** [`docs/web`](docs/web) compiles the model to [WebAssembly](https://en.wikipedia.org/wiki/WebAssembly) with [StaticRuntime.jl](https://github.com/brenhinkeller/StaticRuntime.jl), for a page that runs a delta and draws it as it goes.
 - **NetCDF output** in pyDeltaRCM's layout (`using NCDatasets`), readable by existing xarray/netCDF4 workflows; **checkpoints** with JLD2; **plots** and `save_*_figs` with Makie.
 - **Customizable** through callbacks (`hooks = (; before_water = m -> ...)`) and the `mod_*` weighting arrays.
 
