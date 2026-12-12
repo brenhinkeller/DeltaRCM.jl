@@ -1,0 +1,7 @@
+[deps]
+DeltaRCM = "f44366ae-6fa9-4918-9330-2bb01f68a485"
+StaticRuntime = "d747b762-a330-4f6e-bc20-fedef305c130"
+
+[sources]
+StaticRuntime = {url = "https://github.com/brenhinkeller/StaticRuntime.jl", rev = "main"}
+DeltaRCM = {path = "../.."}

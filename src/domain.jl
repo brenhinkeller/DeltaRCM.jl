@@ -201,12 +201,13 @@ const FIELD_NAMES = fieldnames(Fields)
 
 const UNIT_FIELDS = (:mod_water_weight, :mod_sed_weight, :mod_erosion, :mod_stable_weight)
 
-function Fields{T}(Lp::Int, Wp::Int) where {T}
-    vals = map(FIELD_NAMES) do n
-        n === :cell_type ? fill(WALL, Lp, Wp) :
-        n in UNIT_FIELDS ? ones(T, Lp, Wp) : zeros(T, Lp, Wp)
+# (generated, so that each field is made where its type is known: a `map` over this many names is not inferred)
+@generated function Fields{T}(Lp::Int, Wp::Int) where {T}
+    args = map(FIELD_NAMES) do n
+        n === :cell_type ? :(fill(WALL, Lp, Wp)) :
+        n in UNIT_FIELDS ? :(ones(T, Lp, Wp)) : :(zeros(T, Lp, Wp))
     end
-    return Fields{T}(vals...)
+    return :(Fields{T}($(args...)))
 end
 
 """

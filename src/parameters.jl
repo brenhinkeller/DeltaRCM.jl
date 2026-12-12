@@ -170,8 +170,9 @@ function _load_yaml(path::AbstractString)
     return d
 end
 
+# (`Val`: the tuple is unrolled, so that its type is known to the compiler, which a plain `ntuple` over this many fields is not)
 Base.NamedTuple(p::DeltaParameters) =
-    NamedTuple{fieldnames(DeltaParameters)}(ntuple(i -> getfield(p, i), fieldcount(DeltaParameters)))
+    NamedTuple{fieldnames(DeltaParameters)}(ntuple(i -> getfield(p, i), Val(fieldcount(DeltaParameters))))
 
 """
     with(p::DeltaParameters; kwargs...)

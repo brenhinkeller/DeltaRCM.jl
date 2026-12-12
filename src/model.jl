@@ -16,7 +16,7 @@ model.eta               # bed elevation, an (L, W) view (first index downstream)
 
 Results are reproducible for a given `seed`: every parcel draws from its own random stream.
 """
-mutable struct DeltaModel{T<:AbstractFloat}
+mutable struct DeltaModel{T<:AbstractFloat, H}
     params::DeltaParameters
     c::Constants{T}
     f::Fields{T}
@@ -35,7 +35,7 @@ mutable struct DeltaModel{T<:AbstractFloat}
     since_checkpoint::Float64
     output::Union{Nothing,NetCDFOutput}
     dt0::T                             # the nominal time step (a final partial step may be shorter)
-    hooks::Any                         # NamedTuple of callbacks `f(model)`, see `HOOK_POINTS`
+    hooks::H                           # NamedTuple of callbacks `f(model)`, see `HOOK_POINTS` (its type is a parameter of the model, so that a call of one is known to the compiler)
 end
 
 function DeltaModel{T}(params::DeltaParameters; hooks = (;)) where {T<:AbstractFloat}
@@ -52,7 +52,7 @@ function DeltaModel{T}(params::DeltaParameters; hooks = (;)) where {T<:AbstractF
             f.sigma[i+1, j+1] = c.subsidence_rate * c.dt
         end
     end
-    m = DeltaModel{T}(p, c, f, inlet, scratch, FloodBuffer{T}(), SedimentTally{T}(), seed, 0.0, 0,
+    m = DeltaModel{T,typeof(hooks)}(p, c, f, inlet, scratch, FloodBuffer{T}(), SedimentTally{T}(), seed, 0.0, 0,
                       T(p.H_SL), zero(T), false, 0, Inf, Inf, nothing, c.dt, hooks)
     resumed = p.resume_checkpoint !== false
     if resumed
