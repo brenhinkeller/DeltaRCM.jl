@@ -21,13 +21,13 @@ banner if it looks as if the browser lacks them). With `?run` after the address 
 
 ## What is where
 
-* `build.jl`: the calculation (`simulate`: a `DeltaModel`, stepped, which sends a frame of its fields every so many steps), in Julia, and its compilation
-* `build/deltarcm.worker.mjs` (written by the build): runs it in a Web Worker, so that the page does not freeze, and can stop it. The page calls it as `await julia.simulate(...)`, and the function that `build.jl` declares with `@jsimport` (`frame`) is the handler that it gives `new Julia(...)`
+* `build.jl`: the calculation, in Julia, and its compilation: `start` makes a `DeltaModel`, `advance` takes a few more time steps of it (and sends a frame of its fields), and `show_frame` sends the frame of where it is. The library keeps the model between calls, which is how the page stops a run, continues it, or starts another (Run, Stop, Reset)
+* `build/deltarcm.worker.mjs` (written by the build): runs it in a Web Worker, so that the page does not freeze. The page calls it as `await julia.advance(...)` (a few steps at a time, so that it can look at the stop button between them; `new Julia(handlers, { keep: true })` is the one library that all the calls use), and the function that `build.jl` declares with `@jsimport` (`frame`) is the handler that it gives `new Julia(...)`
 * `index.html`: the parameters, and the drawing of what the calculation sends
 
 ## Limits
 
-* A model of up to 40 000 cells (for example 100 by 400) is run: a step takes about 40 ms for the default domain (100 by 200 cells) in the browser, which is about 1.7 times as long as it takes natively, and a larger delta takes longer, and a mature one thousands of steps. For those, and for
+* A model of up to 40 000 cells (for example 100 by 400) is run: a step takes about 40 ms for the default domain (100 by 200 cells) in the browser, which is about 1.4 times as long as it takes natively, and a larger delta takes longer, and a mature one thousands of steps. For those, and for
   anything that the page does not have (sea-level rise, subsidence, hooks, ensembles, output files), use DeltaRCM.jl itself.
 * The model is compiled without its output: NetCDF files, checkpoints and figures need packages and a file system that a browser does not have, and the part of the model that calls them is not run (the compiler is told that it may be there: see `allow` in `build.jl`).
 * The model of DeltaRCM.jl is a single thread, as is the page.

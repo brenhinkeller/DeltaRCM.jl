@@ -1,6 +1,6 @@
 # In the browser
 
-Experimental: [a delta in the browser](wasm/index.html), by compiling DeltaRCM.jl to WebAssembly with [StaticRuntime.jl](https://github.com/brenhinkeller/StaticRuntime.jl). To run this, your browser must support WebAssembly memory64 and relaxed SIMD (recent versions of Firefox and Chrome).
+Experimental: [a delta in the browser](wasm/index.html), by compiling DeltaRCM.jl to WebAssembly with [StaticRuntime.jl](https://github.com/brenhinkeller/StaticRuntime.jl). To run this, your browser must support WebAssembly memory64 and relaxed SIMD (recent versions of Firefox and Chrome should work).
 
 The default domain (100 x 200 cells) takes about 40 ms per time step, and a domain is limited to 40,000 cells. For larger or longer runs, and for NetCDF output, checkpoints and hooks, use the native Julia version (see the [Guide](guide.md)).
 

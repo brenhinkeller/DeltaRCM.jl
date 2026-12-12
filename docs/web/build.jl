@@ -1,5 +1,5 @@
 # The calculation of the example web page: a DeltaRCM river delta (Liang et al., 2015), run in the browser with DeltaRCM.jl compiled to WebAssembly. The page (`index.html`, through
-# `build/deltarcm.worker.mjs`, which the compilation writes) calls `simulate` and draws the frames that it is sent. See README.md.
+# `build/deltarcm.worker.mjs`, which the compilation writes) calls `start`, `advance` and `show_frame`, and draws the frames that it is sent. See README.md.
 using StaticRuntime: StaticRuntime, @jsimport, compile_shlib
 using DeltaRCM
 
@@ -16,19 +16,40 @@ end
 # the page's own copy of a field (a view of the model, which the next step changes)
 snapshot(field) = vec(copy(field))
 
-# A delta of `Length` by `Width` meters in cells of `dx`, run for `nsteps` time steps with the parameters of pyDeltaRCM that have these names, and `nframes` frames (or fewer) sent. Everything else is the default of
-# `DeltaParameters`, which is that of pyDeltaRCM. The results depend only on `seed`.
-function simulate(Length::Float64, Width::Float64, dx::Float64, seed::Int, nsteps::Int, nframes::Int,
+# The model that the page is running. A library keeps its state between calls, which is what lets the page stop a run, and continue it, or start another: `start` makes the model and `advance` steps it
+# (the one global that there is, for a model of the page that the page can not pass back and forth)
+const Model = DeltaModel{Float64,typeof((;))}
+const CURRENT = Ref{Union{Nothing,Model}}(nothing)
+
+send_frame(model::Model, total::Int) = frame(model.iter, total, size(model.eta, 1), size(model.eta, 2), model.time, snapshot(model.eta), snapshot(model.depth), snapshot(model.uw), snapshot(model.sand_frac))
+
+# A new delta of `Length` by `Width` meters in cells of `dx`, with the parameters of pyDeltaRCM that have these names, and everything else the default of `DeltaParameters`, which is that of pyDeltaRCM; its first frame is
+# sent, for a run of `total` time steps. The results depend only on `seed`.
+function start(Length::Float64, Width::Float64, dx::Float64, seed::Int, total::Int,
         Np_water::Int, Np_sed::Int, f_bedload::Float64, C0_percent::Float64, u0::Float64, h0::Float64, S0::Float64, N0_meters::Float64, L0_meters::Float64)
     model = DeltaModel{Float64}(; Length, Width, dx, seed, Np_water, Np_sed, f_bedload, C0_percent, u0, h0, S0, N0_meters, L0_meters)
-    every = max(1, nsteps ÷ max(1, nframes))
-    send(step) = frame(step, nsteps, size(model.eta, 1), size(model.eta, 2), model.time, snapshot(model.eta), snapshot(model.depth), snapshot(model.uw), snapshot(model.sand_frac))
-    send(0)
-    for step in 1:nsteps
+    CURRENT[] = model
+    send_frame(model, total)
+    return model.iter
+end
+
+# `nsteps` more time steps of the model that was started (and a frame, if `send` is 1); the number of the time step that it is at. 0 if there is no model.
+function advance(nsteps::Int, total::Int, send::Int)
+    model = CURRENT[]
+    model === nothing && return 0
+    for _ in 1:nsteps
         step!(model)
-        (step % every == 0 || step == nsteps) && send(step)
     end
-    return 1
+    send == 1 && send_frame(model, total)
+    return model.iter
+end
+
+# the frame of the model as it is (after a run was stopped)
+function show_frame(total::Int)
+    model = CURRENT[]
+    model === nothing && return 0
+    send_frame(model, total)
+    return model.iter
 end
 
 ## --- Compile
@@ -42,7 +63,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     build = joinpath(site, "build")
     # (the model can write NetCDF files and checkpoints, which a browser can not, and that code is there though it is not used: it is the loading of the packages that it needs that the compiler would refuse, so that is what is allowed,
     # and what would stop the program if it were reached)
-    wasm = compile_shlib([(simulate, (Float64, Float64, Float64, Int, Int, Int, Int, Int, Float64, Float64, Float64, Float64, Float64, Float64, Float64))], build, "deltarcm";
+    wasm = compile_shlib([(start, (Float64, Float64, Float64, Int, Int, Int, Int, Float64, Float64, Float64, Float64, Float64, Float64, Float64)), (advance, (Int, Int, Int)), (show_frame, (Int,))], build, "deltarcm";
         target="wasm64-unknown-unknown", allow=("ijl_matching_methods", "ijl_load_and_lookup"))
     rm(joinpath(build, "deltarcm.o"); force=true)   # (not part of the page)
     println(wasm, ": ", filesize(wasm), " bytes")
