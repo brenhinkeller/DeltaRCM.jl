@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeltaRCM river delta</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 900px; padding: 16px; }
+  canvas { width: 100%; height: auto; display: block; }
+  fieldset { border: 1px solid #ccc; margin: 12px 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .controls input[type=number] { width: 7em; }
+  #status { white-space: pre-wrap; font-family: ui-monospace, monospace; }
+  progress { width: 100%; }
+  label[title] { cursor: help; }
+</style>
+</head>
+<body>
+<h1>A river delta</h1>
+<p>A fast, pure-Julia reduced-complexity river-delta model: the <a href="https://github.com/csdms-contrib/DeltaRCM">DeltaRCM</a> of Liang et al.
+(<a href="https://doi.org/10.5194/esurf-3-67-2015">2015a</a>, <a href="https://doi.org/10.5194/esurf-3-87-2015">2015b</a>), with the configuration conventions of
+<a href="https://github.com/DeltaRCM/pyDeltaRCM">pyDeltaRCM</a> (<a href="https://doi.org/10.21105/joss.03398">Moodie et al., 2021</a>), as <a href="https://github.com/brenhinkeller/DeltaRCM.jl">DeltaRCM.jl</a>
+compiled to WebAssembly by <a href="https://github.com/brenhinkeller/StaticRuntime.jl">StaticRuntime.jl</a>. Everything runs in your browser; an internet connection should not be required once the page is loaded. The model is reproducible for a given seed,
+as every parcel draws from its own random stream derived from (seed, time step, parcel).</p>
+<fieldset>
+  <legend>Domain</legend>
+  <p class="controls">
+    <label>Length [m] (downstream) <input type="number" id="Length" value="5000" min="500" step="500"></label>
+    <label>Width [m] <input type="number" id="Width" value="10000" min="500" step="500"></label>
+    <label>Cell size, dx [m] <input type="number" id="dx" value="50" min="5" step="5"></label>
+  </p>
+  <p class="controls">
+    <label title="Length of the inlet channel [m]">Inlet length [m] <input type="number" id="L0_meters" value="150" min="50" step="50"></label>
+    <label title="Width of the inlet channel [m]">Inlet width [m] <input type="number" id="N0_meters" value="250" min="100" step="50"></label>
+    <label title="Inlet channel depth [m]">Inlet depth, h0 [m] <input type="number" id="h0" value="5" min="0.5" step="0.5"></label>
+    <label title="Inlet flow velocity [m/s]">Inlet velocity, u0 [m/s] <input type="number" id="u0" value="1" min="0.1" step="0.1"></label>
+  </p>
+</fieldset>
+<fieldset>
+  <legend>Sediment and flow</legend>
+  <p class="controls">
+    <label title="The fraction of the sediment parcels that are sand (bedload): the number of sand and mud parcels are Np_sed times f_bedload and Np_sed times (1 - f_bedload), respectively">Sand fraction, f_bedload <input type="number" id="f_bedload" value="0.5" min="0" max="1" step="0.1"></label>
+    <label title="Input sediment discharge is determined by a percentage concentration of sediment in the flow">Sediment concentration, C0_percent [%] <input type="number" id="C0_percent" value="0.1" min="0.01" step="0.05"></label>
+    <label title="The slope of the basin: it sets the water surface slope along the flow">Basin slope, S0 <input type="number" id="S0" value="0.00015" min="0" step="0.00005"></label>
+  </p>
+  <p class="controls">
+    <label title="The volume of each parcel of water to be routed is determined by the total water discharge divided by the number of parcels">Water parcels per step, Np_water <input type="number" id="Np_water" value="2000" min="50" step="100"></label>
+    <label title="Sediment parcels per step: the number of sand and mud parcels are this times f_bedload and times (1 - f_bedload)">Sediment parcels per step, Np_sed <input type="number" id="Np_sed" value="2000" min="50" step="100"></label>
+  </p>
+</fieldset>
+<fieldset>
+  <legend>Run</legend>
+  <p class="controls">
+    <label>Time steps <input type="number" id="nsteps" value="1024" min="1" step="64"></label>
+    <label>Plot every <input type="number" id="every" value="2" min="1" step="1"> time steps</label>
+    <label title="Random on each load of the page: the same seed gives the same delta">Seed <input type="number" id="seed" value="0" min="0" step="1"></label>
+  </p>
+</fieldset>
+<p class="controls"><button id="run">Run</button> <button id="stop" disabled>Stop</button> <button id="reset" disabled>Reset</button>
+  <label>Show <select id="field">
+    <option value="eta">bed elevation [m]</option>
+    <option value="depth">water depth [m]</option>
+    <option value="velocity">flow velocity [m/s]</option>
+    <option value="sandfrac">surface sand fraction</option>
+  </select></label>
+  <button id="saveFigure" disabled>Download the figure (SVG)</button> <button id="savePng" disabled>(PNG)</button></p>
+<p id="warning" role="status" hidden style="background:#fff3cd;border:1px solid #d4a017;color:#4a3800;padding:8px 12px;border-radius:4px"></p>
+<progress id="bar" value="0" max="1"></progress>
+<p id="status"></p>
+<canvas id="plot" width="860" height="620"></canvas>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+let julia, last, config;   // the library, the last frame ({ step, nsteps, rows, cols, time, dx, fields }), and the parameters of the model that is being run ({ dx, h0, u0 })
+let model = false, running = false, stopRequested = false, elapsed = 0;   // whether there is a model (which the library keeps between calls), whether it is running, whether a stop was asked for, and how long it has run [s]
+
+// ---- a banner if this browser looks as if it can not run the library: it is compiled with 64-bit memory (memory64) and the fused multiply-add of relaxed SIMD, which a browser of a few years ago does not have
+// (the checks are small modules, as the host of the library makes: one that has a 64-bit memory, and one that fuses `x * y + z`, for which 2^-54 is what is left of `a * a - (a * a rounded)`)
+function unsupported() {
+  const missing = [];
+  const memory64 = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]);
+  const madd = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 1, 96, 3, 124, 124, 124, 1, 124, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0,
+    10, 22, 1, 20, 0, 32, 0, 253, 20, 32, 1, 253, 20, 32, 2, 253, 20, 253, 135, 2, 253, 33, 0, 11]);
+  if (typeof WebAssembly !== 'object') return ['WebAssembly'];
+  if (!WebAssembly.validate(memory64)) missing.push('64-bit WebAssembly memory');
+  if (!WebAssembly.validate(madd)) missing.push('relaxed SIMD');
+  else {
+    try {
+      const a = 1 + 2 ** -27;
+      if (new WebAssembly.Instance(new WebAssembly.Module(madd)).exports.f(a, a, -(1 + 2 ** -26)) !== 2 ** -54) missing.push('fused multiply-add (relaxed SIMD that does not fuse)');
+    } catch (e) { missing.push('relaxed SIMD'); }
+  }
+  return missing;
+}
+const missing = unsupported();
+if (missing.length) {
+  const banner = document.createElement('div');
+  banner.setAttribute('role', 'alert');
+  banner.style.cssText = 'background:#fff3cd;border:1px solid #d4a017;color:#4a3800;padding:10px 14px;margin:0 0 12px;border-radius:4px';
+  banner.textContent = `This browser may not be supported: it lacks ${missing.join(' and ')}, which the model needs. It may fail to load or give wrong results. A recent desktop Firefox, Chrome or Safari should work.`;
+  document.body.prepend(banner);
+}
+
+// ---- drawing
+
+const STOPS = [[68, 1, 84], [71, 44, 122], [59, 81, 139], [44, 113, 142], [33, 144, 141], [39, 173, 129], [92, 200, 99], [170, 220, 50], [253, 231, 37]]; // viridis
+const COLORS = Array.from({ length: 256 }, (_, i) => {
+  const x = i / 255 * (STOPS.length - 1), k = Math.min(Math.floor(x), STOPS.length - 2), f = x - k;
+  return STOPS[k].map((c, j) => Math.round(c + f * (STOPS[k + 1][j] - c)));
+});
+// the range of each color bar is fixed for a run, from the parameters that set the size of what is shown (the basin is `h0` deep, and the inlet flows at `u0`): the bed goes a little deeper than the basin
+// where the inlet channel scours it and a little above the sea level where the delta builds up, the water a little deeper than the basin, and the flow a little faster than the inlet (values outside are the end colors)
+const FIELDS = {
+  eta: { name: 'Bed elevation [m]', fixed: (c) => [-1.2 * c.h0, 0.1 * c.h0] },
+  depth: { name: 'Water depth [m]', fixed: (c) => [0, 1.25 * c.h0] },
+  velocity: { name: 'Flow velocity [m/s]', fixed: (c) => [0, 1.5 * c.u0] },
+  sandfrac: { name: 'Surface sand fraction', fixed: () => [0, 1] },
+};
+const LAYOUT = { left: 80, right: 130, top: 20, bottom: 60, bar: 20 };
+
+// round numbers for the axes: about `n` of them between `lo` and `hi`
+function ticks(lo, hi, n = 6) {
+  const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const out = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) out.push(+t.toPrecision(12));
+  return { step, values: out };
+}
+const decimals = (step) => Math.max(0, -Math.floor(Math.log10(step)));
+
+// the colors of a field: its range, and an image of `cols` by `rows` with the inlet at the top
+function colorize(frame, key) {
+  const values = frame.fields[key], { rows, cols } = frame;
+  const [lo, hi] = FIELDS[key].fixed(config);
+  const image = new ImageData(cols, rows);
+  for (let j = 0; j < cols; j++) for (let i = 0; i < rows; i++) {
+    const c = COLORS[Math.max(0, Math.min(255, Math.round(255 * (values[i + rows * j] - lo) / (hi - lo))))], o = 4 * (i * cols + j);
+    image.data[o] = c[0]; image.data[o + 1] = c[1]; image.data[o + 2] = c[2]; image.data[o + 3] = 255;
+  }
+  const small = new OffscreenCanvas(cols, rows);
+  small.getContext('2d').putImageData(image, 0, 0);
+  return { image: small, lo, hi };
+}
+
+// the extent of the model in meters: from the sizes of the grid and of a cell
+const extent = (frame) => ({ length: frame.rows * frame.dx, width: frame.cols * frame.dx });
+
+function draw() {
+  const canvas = $('plot'), g = canvas.getContext('2d'), W = canvas.width;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, canvas.height);
+  if (!last) return;
+  const key = $('field').value, { length, width } = extent(last), { image, lo, hi } = colorize(last, key);
+  const { left, right, top, bar } = LAYOUT, w = W - left - right, h = w * length / width;
+  if (canvas.height !== Math.round(h + top + LAYOUT.bottom)) { canvas.height = Math.round(h + top + LAYOUT.bottom); return draw(); }
+  g.imageSmoothingEnabled = false;
+  g.drawImage(image, left, top, w, h);
+  g.strokeStyle = '#000'; g.fillStyle = '#000'; g.lineWidth = 1; g.font = '14px system-ui, sans-serif';
+  g.strokeRect(left, top, w, h);
+  const tx = ticks(0, width, 6), ty = ticks(0, length, 5);
+  g.textAlign = 'center';
+  for (const v of tx.values) { const x = left + v / width * w; g.beginPath(); g.moveTo(x, top + h); g.lineTo(x, top + h + 5); g.stroke(); g.fillText(v.toFixed(decimals(tx.step)), x, top + h + 20); }
+  g.textAlign = 'right';
+  for (const v of ty.values) { const y = top + v / length * h; g.beginPath(); g.moveTo(left, y); g.lineTo(left - 5, y); g.stroke(); g.fillText(v.toFixed(decimals(ty.step)), left - 9, y + 5); }
+  g.textAlign = 'center'; g.font = '16px system-ui, sans-serif';
+  g.fillText('Cross-stream distance [m]', left + w / 2, top + h + 45);
+  g.save(); g.translate(18, top + h / 2); g.rotate(-Math.PI / 2); g.fillText('Distance downstream [m]', 0, 0); g.restore();
+  // the color bar
+  const bx = left + w + 25;
+  const gradient = g.createLinearGradient(0, top + h, 0, top);
+  COLORS.forEach((c, i) => gradient.addColorStop(i / 255, `rgb(${c})`));
+  g.fillStyle = gradient; g.fillRect(bx, top, bar, h); g.strokeRect(bx, top, bar, h);
+  const tb = ticks(lo, hi, 5);
+  g.fillStyle = '#000'; g.font = '14px system-ui, sans-serif'; g.textAlign = 'left';
+  for (const v of tb.values) { const y = top + h - (v - lo) / (hi - lo) * h; g.beginPath(); g.moveTo(bx + bar, y); g.lineTo(bx + bar + 5, y); g.stroke(); g.fillText(v.toFixed(decimals(tb.step)), bx + bar + 8, y + 5); }
+  g.save(); g.translate(W - 8, top + h / 2); g.rotate(Math.PI / 2); g.textAlign = 'center'; g.font = '16px system-ui, sans-serif'; g.fillText(FIELDS[key].name, 0, 0); g.restore();
+  // what the frame is
+  g.fillStyle = '#fff'; g.globalAlpha = 0.75; g.fillRect(left + 6, top + 6, 190, 24); g.globalAlpha = 1;
+  g.fillStyle = '#000'; g.font = '14px system-ui, sans-serif'; g.textAlign = 'left';
+  g.fillText(`step ${last.step} · ${(last.time / 86400).toFixed(1)} days`, left + 12, top + 23);
+}
+
+// ---- saving: an SVG with the image (as a PNG) and the axes, the color bar and the text as vector graphics, and the PNG of the plot
+function save(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const blobToDataURL = (blob) => new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); });
+async function figureSVG() {
+  const key = $('field').value, { length, width } = extent(last), { image, lo, hi } = colorize(last, key);
+  const M = { left: 78, top: 20, w: 720, bar: 22, gap: 30, right: 90, bottom: 60 }, h = M.w * length / width;
+  const W = M.left + M.w + M.gap + M.bar + M.right, H = M.top + h + M.bottom;
+  const png = await blobToDataURL(await image.convertToBlob());
+  const x = (m) => M.left + m / width * M.w, y = (m) => M.top + m / length * h;
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Helvetica, Arial, sans-serif" font-size="15">`,
+    `<defs><linearGradient id="bar" x1="0" y1="1" x2="0" y2="0">${COLORS.map(([r, g, b], i) => `<stop offset="${(i / 255).toFixed(4)}" stop-color="rgb(${r},${g},${b})"/>`).join('')}</linearGradient></defs>`,
+    `<rect width="${W}" height="${H}" fill="#fff"/>`,
+    `<image x="${M.left}" y="${M.top}" width="${M.w}" height="${h}" preserveAspectRatio="none" style="image-rendering:pixelated" href="${png}"/>`,
+    `<g stroke="#000" fill="none"><rect x="${M.left}" y="${M.top}" width="${M.w}" height="${h}"/>`];
+  const labels = [], tx = ticks(0, width, 6), ty = ticks(0, length, 5), tb = ticks(lo, hi, 5);
+  for (const v of tx.values) { out.push(`<path d="M${x(v)} ${M.top + h}v6"/>`); labels.push(`<text x="${x(v)}" y="${M.top + h + 24}" text-anchor="middle">${v.toFixed(decimals(tx.step))}</text>`); }
+  for (const v of ty.values) { out.push(`<path d="M${M.left} ${y(v)}h-6"/>`); labels.push(`<text x="${M.left - 10}" y="${y(v) + 5}" text-anchor="end">${v.toFixed(decimals(ty.step))}</text>`); }
+  const bx = M.left + M.w + M.gap;
+  out.push(`</g>`, `<rect x="${bx}" y="${M.top}" width="${M.bar}" height="${h}" fill="url(#bar)" stroke="#000"/>`, `<g stroke="#000">`);
+  for (const v of tb.values) { const yy = M.top + h - (v - lo) / (hi - lo) * h; out.push(`<path d="M${bx + M.bar} ${yy}h6"/>`); labels.push(`<text x="${bx + M.bar + 10}" y="${yy + 5}">${v.toFixed(decimals(tb.step))}</text>`); }
+  out.push(`</g>`, ...labels,
+    `<text x="${M.left + M.w / 2}" y="${H - 14}" text-anchor="middle" font-size="17">Cross-stream distance [m]</text>`,
+    `<text transform="translate(20 ${M.top + h / 2}) rotate(-90)" text-anchor="middle" font-size="17">Distance downstream [m]</text>`,
+    `<text transform="translate(${W - 14} ${M.top + h / 2}) rotate(90)" text-anchor="middle" font-size="17">${FIELDS[key].name}</text>`,
+    `<text x="${M.left + 8}" y="${M.top + 20}" font-size="14" fill="#fff">step ${last.step} · ${(last.time / 86400).toFixed(1)} days</text>`, `</svg>`);
+  return out.join('\n');
+}
+$('saveFigure').addEventListener('click', async () => save('delta.svg', new Blob([await figureSVG()], { type: 'image/svg+xml' })));
+$('savePng').addEventListener('click', () => $('plot').toBlob((blob) => save('delta.png', blob)));
+
+// ---- running
+
+// ---- a warning when a run will be long: not a refusal. A step takes about 45 ms for the default domain (20 000 cells and 4000 parcels) here, and less than in proportion to the size of a larger one (measured: 80 000 cells
+// took about 2.8 times as long, and 160 000 cells 3.3 times, with the same parcels), and about in proportion to the parcels, so this is a rough estimate, for the speed of the machine that it was measured on
+function estimate() {
+  const [Length, Width, dx, Np_water, Np_sed] = ['Length', 'Width', 'dx', 'Np_water', 'Np_sed'].map((id) => Number($(id).value));
+  const steps = Math.floor(Number($('nsteps').value)) - (last?.step ?? 0);
+  const cells = Length / dx * (Width / dx);
+  if (!(cells > 0 && steps > 0 && Np_water + Np_sed > 0)) return '';
+  const seconds = 0.045 * (cells / 20000) ** 0.7 * (Np_water + Np_sed) / 4000 * steps;
+  const parts = [];
+  if (seconds > 120) parts.push(`At this size a step takes roughly ${Math.round(seconds / steps * 1000)} ms, so ${steps} time steps would take about ${seconds >= 5400 ? `${(seconds / 3600).toFixed(1)} hours` : `${Math.round(seconds / 60)} minutes`} (a rough estimate); Stop pauses the model, and Continue resumes it.`);
+  if (cells > 1e6) parts.push(`${Math.round(cells).toLocaleString('en-US')} cells is a lot of memory for a browser tab, which may fail.`);
+  return parts.join(' ');
+}
+function warn() { const text = estimate(); $('warning').textContent = text; $('warning').hidden = text === ''; }
+for (const id of ['Length', 'Width', 'dx', 'Np_water', 'Np_sed', 'nsteps']) $(id).addEventListener('input', warn);
+
+const INTRO = 'The defaults are those of pyDeltaRCM. Run starts the model, Stop pauses it, and Reset starts over, with other parameters if you like.';
+const CHUNK = 5;   // the time steps that are taken between looks at the stop button (a fifth of a second)
+const setStatus = (text) => { $('status').textContent = text; };
+function remaining(step, total, from, t0) {
+  if (!(step - from >= 4)) return '';
+  const left = (performance.now() - t0) / 1000 * (total - step) / (step - from);
+  return `, about ${left >= 90 ? `${Math.round(left / 60)} minutes` : `${Math.round(left)} s`} left`;
+}
+// the buttons for what can be done: the parameters of the model are fixed once there is one (the time steps and how often to plot can change)
+const parameterInputs = [...document.querySelectorAll('fieldset input')].filter((input) => !['nsteps', 'every'].includes(input.id));
+function buttons() {
+  $('run').disabled = running; $('run').textContent = model ? 'Continue' : 'Run';
+  $('stop').disabled = !running; $('reset').disabled = !model;
+  parameterInputs.forEach((input) => { input.disabled = model; });
+  $('saveFigure').disabled = $('savePng').disabled = !last;   // (what is shown stays, and can be saved, if the run is stopped)
+}
+
+async function library() {
+  if (julia) return julia;
+  setStatus('Loading the program…');
+  // (the worker and what it sends are made by `compile_shlib`: each function that Julia calls is a handler here, and each that it exports a method)
+  const { Julia } = await import('./build/deltarcm.worker.mjs');
+  julia = new Julia({
+    frame(step, nsteps, rows, cols, time, eta, depth, velocity, sandfrac) {
+      last = { step, nsteps, rows, cols, time, dx: config.dx, fields: { eta, depth, velocity, sandfrac } };
+      $('bar').value = step / nsteps;
+      draw();
+      buttons();
+      warn();
+    },
+  }, { keep: true });   // (one library for every call, which keeps the model between them)
+  return julia;
+}
+
+async function run() {
+  if (running) return;
+  const num = (id) => Number($(id).value);
+  const total = Math.floor(num('nsteps'));
+  if (!(total >= 1)) { setStatus('The number of time steps has to be at least one.'); return; }
+  const params = ['Length', 'Width', 'dx', 'seed', 'nsteps', 'Np_water', 'Np_sed', 'f_bedload', 'C0_percent', 'u0', 'h0', 'S0', 'N0_meters', 'L0_meters'].map(num);
+  if (model) {
+    if (!(total > last.step)) { setStatus(`The model is at step ${last.step}: raise the number of time steps to continue it, or Reset.`); return; }
+  } else {
+    const [Length, Width, dx] = params;
+    if (params.some((x) => !Number.isFinite(x))) { setStatus('Every parameter needs a number.'); return; }
+    if (!(dx > 0 && Length >= 4 * dx && Width >= 4 * dx)) { setStatus('The domain has to be at least four cells long and wide.'); return; }
+  }
+  running = true; stopRequested = false; buttons();
+  const t0 = performance.now();
+  try {
+    const j = await library();
+    if (!model) {
+      config = { dx: params[2], h0: num('h0'), u0: num('u0') };
+      await j.start(...params);
+      model = true;
+    }
+    const from = last.step;
+    let step = from;
+    while (!stopRequested && step < total) {
+      const every = Math.max(1, Math.floor(num('every')) || 1);
+      const n = Math.min(CHUNK, every - step % every, total - step);   // (a frame is sent at the steps that `every` divides, and at the last)
+      const send = (step + n) % every === 0 || step + n === total ? 1 : 0;
+      step = Number((await j.advance(n, total, send)).value);
+      if (send) setStatus(`Step ${step} of ${total}, ${(last.time / 86400).toFixed(1)} model days${remaining(step, total, from, t0)}`);
+    }
+    elapsed += (performance.now() - t0) / 1000;
+    if (step < total) {
+      await j.show_frame(total);
+      setStatus(`Stopped at step ${step} of ${total}, ${(last.time / 86400).toFixed(1)} model days. Continue, or Reset.`);
+    } else {
+      setStatus(`Done in ${elapsed.toFixed(1)} s: ${last.step} time steps, ${(last.time / 86400).toFixed(1)} model days.`);
+      window.demoDone = true;
+    }
+  } catch (e) {
+    // (an error stops the library for good: the next run loads it again)
+    julia?.terminate(); julia = undefined; model = false;
+    setStatus(`Error: ${e.message || 'the program could not be loaded (this needs a browser with 64-bit WebAssembly memory, and the page has to be served, not opened as a file)'}`);
+  } finally {
+    running = false; buttons();
+  }
+}
+async function reset() {
+  stopRequested = true;
+  while (running) await new Promise((resolve) => setTimeout(resolve, 20));
+  model = false; last = undefined; elapsed = 0; $('bar').value = 0;
+  draw(); setStatus(INTRO); buttons(); warn();
+}
+$('run').addEventListener('click', run);
+$('stop').addEventListener('click', () => { stopRequested = true; });
+$('reset').addEventListener('click', reset);
+$('field').addEventListener('change', draw);
+
+setStatus(INTRO);
+// (the seed is random on each load, and a delta can be made again with the seed that was shown: `?seed=7`)
+$('seed').value = Math.floor(Math.random() * 1e9);
+
+// (`?run` after the address: runs the defaults, for a picture of the page with a result, and for tests; `?nsteps=50` and so on set the parameters)
+for (const [key, value] of new URLSearchParams(location.search)) if ($(key) && key !== 'run') $(key).value = value;
+warn();
+if (new URLSearchParams(location.search).has('run')) run();
+</script>
+</body>
+</html>
